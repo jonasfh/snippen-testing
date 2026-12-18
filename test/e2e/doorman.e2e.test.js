@@ -391,4 +391,79 @@ describe("Snippen Doorman Service E2E Integration Test Suite", () => {
       }
     }
   });
+
+  it("6. Door Lock Guard & Event Alerts (POST /door/events)", async () => {
+    // 6a. Ensure lock guard & SMS/email alerts are enabled and admin has phone configured
+    try {
+      await execAsync(
+        `docker exec snippen-booking wp --path=/wordpress option set snippen_doorman_lock_alert_enabled yes --allow-root`,
+      );
+      await execAsync(
+        `docker exec snippen-booking wp --path=/wordpress option set snippen_email_doorman_lock_alert_enabled yes --allow-root`,
+      );
+      await execAsync(
+        `docker exec snippen-booking wp --path=/wordpress option set snippen_sms_doorman_lock_alert_enabled yes --allow-root`,
+      );
+      await execAsync(
+        `docker exec snippen-booking wp --path=/wordpress option delete snippen_doorman_lock_alert_state --allow-root`,
+      );
+      await execAsync(
+        `docker exec snippen-booking wp --path=/wordpress user meta update 1 snippen_phone "+4799887766" --allow-root`,
+      );
+    } catch {
+      // Ignore if docker exec is unavailable in this environment
+    }
+
+    // 6b. Trigger an auto_locked_outside_booking event for a lock without active booking
+    const eventRes = await fetch(`${DOORMAN_API_URL}/events`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${DOORMAN_API_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        service_id: "e2e-doorman",
+        service_name: "E2E Doorman",
+        lock_id: "999",
+        lock_name: "E2E Testdør",
+        event_type: "auto_locked_outside_booking",
+        lock_status: "LOCKED",
+        door_status: "CLOSED",
+        action_taken: "auto_locked",
+      }),
+    });
+
+    // Skip gracefully if running against an older snippen-booking build without /door/events
+    if (eventRes.status === 404) {
+      return;
+    }
+
+    assert.equal(eventRes.status, 200);
+    const eventData = await eventRes.json();
+    assert.equal(eventData.success, true);
+    assert.equal(eventData.status, "alert_sent");
+    assert.equal(eventData.alert_sent, true);
+
+    // 6c. Verify Fake SMS Provider receives the lock alert SMS
+    const alertSms = await waitForCondition(
+      async () => {
+        const res = await fetch(
+          `${FAKE_PROVIDER_URL}/messages?direction=outbound`,
+        );
+        if (!res.ok) return null;
+        const data = await res.json();
+        return (
+          (data.messages || []).find(
+            (m) =>
+              m.to?.includes("99887766") && m.text?.includes("E2E Testdør"),
+          ) || null
+        );
+      },
+      { timeoutMs: 15000 },
+    );
+    assert.ok(
+      alertSms,
+      "Admin SMS alert for auto-locked door must be delivered to Fake SMS Provider",
+    );
+  });
 });
