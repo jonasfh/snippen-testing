@@ -2,20 +2,92 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-COMPOSE_STACK=(-f "$SCRIPT_DIR/docker-compose.yml" -f "$SCRIPT_DIR/docker-compose.dev.yml")
-COMPOSE_TOOLS=(-f "$SCRIPT_DIR/compose.tools.yml")
+GIT_DIR="$(git -C "$SCRIPT_DIR" rev-parse --path-format=absolute --git-dir 2>/dev/null || true)"
+MAIN_GIT_DIR="$(git -C "$SCRIPT_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+if [ -n "$MAIN_GIT_DIR" ]; then
+  MAIN_ROOT="$(cd "$MAIN_GIT_DIR/.." && pwd)"
+else
+  MAIN_ROOT="$SCRIPT_DIR"
+fi
+
+IS_WORKTREE=false
+if [ -n "$GIT_DIR" ] && [ -n "$MAIN_GIT_DIR" ] && [ "$GIT_DIR" != "$MAIN_GIT_DIR" ]; then
+  IS_WORKTREE=true
+fi
+
+COMPOSE_STACK=(-f "$MAIN_ROOT/docker-compose.yml" -f "$MAIN_ROOT/docker-compose.dev.yml")
+COMPOSE_TOOLS=(-f "$MAIN_ROOT/compose.tools.yml")
+export TESTING_WORKSPACE="$SCRIPT_DIR"
+
+WORKTREE_VOL_FLAGS=()
+if [ "$IS_WORKTREE" = true ]; then
+  WORKTREE_VOL_FLAGS+=(-v "$MAIN_GIT_DIR:$MAIN_GIT_DIR")
+fi
 
 run_tool() {
-  docker compose "${COMPOSE_TOOLS[@]}" run -T --rm --no-deps testing-tools "$@"
+  docker compose "${COMPOSE_TOOLS[@]}" run -T --rm --no-deps "${WORKTREE_VOL_FLAGS[@]}" testing-tools "$@"
 }
 
 run_interactive() {
-  docker compose "${COMPOSE_TOOLS[@]}" run --rm --no-deps testing-tools "$@"
+  docker compose "${COMPOSE_TOOLS[@]}" run --rm --no-deps "${WORKTREE_VOL_FLAGS[@]}" testing-tools "$@"
 }
 
 ensure_npm_cmd() {
   local cmd="$1"
   run_tool bash -lc "[ -d node_modules/eslint ] || npm ci --no-audit --no-fund; $cmd"
+}
+
+wt_cmd() {
+  local subcmd="${1:-}"
+  shift || true
+  case "$subcmd" in
+    new)
+      local branch="${1:-}"
+      local base="${2:-origin/main}"
+      if [ -z "$branch" ]; then
+        echo "Usage: ./dev wt new <branch> [base]" >&2
+        exit 1
+      fi
+      local wt_name="${branch//\//-}"
+      local wt_path="$MAIN_ROOT/.worktrees/$wt_name"
+      if [ -e "$wt_path" ]; then
+        echo "Error: worktree already exists at $wt_path" >&2
+        exit 1
+      fi
+      mkdir -p "$MAIN_ROOT/.worktrees"
+      git -C "$MAIN_ROOT" fetch origin --prune
+      if git -C "$MAIN_ROOT" show-ref --verify --quiet "refs/heads/$branch"; then
+        git -C "$MAIN_ROOT" worktree add "$wt_path" "$branch"
+      else
+        git -C "$MAIN_ROOT" worktree add -b "$branch" "$wt_path" "$base"
+      fi
+      git -C "$wt_path" submodule update --init --recursive
+      echo "Created worktree: $wt_path (branch: $branch)"
+      ;;
+    list)
+      git -C "$MAIN_ROOT" worktree list
+      ;;
+    rm)
+      local name="${1:-}"
+      if [ -z "$name" ]; then
+        echo "Usage: ./dev wt rm <branch-or-name> [--force]" >&2
+        exit 1
+      fi
+      shift
+      local wt_name="${name//\//-}"
+      local wt_path="$MAIN_ROOT/.worktrees/$wt_name"
+      if [ ! -e "$wt_path" ]; then
+        echo "Error: worktree not found at $wt_path" >&2
+        exit 1
+      fi
+      git -C "$MAIN_ROOT" worktree remove "$@" "$wt_path"
+      echo "Removed worktree: $wt_path"
+      ;;
+    *)
+      echo "Usage: ./dev wt <new <branch> [base] | list | rm <name> [--force]>" >&2
+      exit 1
+      ;;
+  esac
 }
 
 usage() {
@@ -37,6 +109,11 @@ Testing & linting (runs in ephemeral testing-tools container):
   lint               Run ESLint + Prettier check
   lint:fix           Run Prettier write
   shell              Open interactive bash shell in testing-tools
+
+Worktree management:
+  wt new <branch> [base]  Create isolated worktree in .worktrees/
+  wt list                 List active worktrees
+  wt rm <name> [--force]  Remove worktree
 EOF
 }
 
@@ -64,6 +141,7 @@ case "$cmd" in
   lint)           ensure_npm_cmd "npm run lint && npm run format:check" ;;
   lint:fix)       ensure_npm_cmd "npm run format" ;;
   shell)          run_interactive bash ;;
+  wt)             wt_cmd "$@" ;;
   help|-h|--help) usage ;;
   *)
     echo "Unknown command: $cmd" >&2

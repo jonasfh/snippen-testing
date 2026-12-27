@@ -9,7 +9,7 @@ services:
     userns_mode: "keep-id"
     working_dir: /workspaces/snippen-booking
     volumes:
-      - ../snippen-booking:/workspaces/snippen-booking
+      - ${BOOKING_WORKSPACE:-../snippen-booking}:/workspaces/snippen-booking
       - booking-vendor:/workspaces/snippen-booking/vendor
       - booking-node-modules:/workspaces/snippen-booking/node_modules
     environment:
@@ -24,7 +24,7 @@ services:
     working_dir: /workspaces/snippen-sms-service
     privileged: true
     volumes:
-      - ../snippen-sms-service:/workspaces/snippen-sms-service
+      - ${SMS_WORKSPACE:-../snippen-sms-service}:/workspaces/snippen-sms-service
       - /dev:/dev
 
   doorman-tools:
@@ -35,7 +35,7 @@ services:
     working_dir: /workspaces/snippen-doorman-service
     privileged: true
     volumes:
-      - ../snippen-doorman-service:/workspaces/snippen-doorman-service
+      - ${DOORMAN_WORKSPACE:-../snippen-doorman-service}:/workspaces/snippen-doorman-service
       - /dev/bus/usb:/dev/bus/usb
       - /var/run/dbus/system_bus_socket:/var/run/dbus/system_bus_socket
 
@@ -45,7 +45,7 @@ services:
     working_dir: /workspaces/snippen-testing
     network_mode: host
     volumes:
-      - .:/workspaces/snippen-testing
+      - ${TESTING_WORKSPACE:-.}:/workspaces/snippen-testing
       - testing-node-modules:/workspaces/snippen-testing/node_modules
 
 volumes:
